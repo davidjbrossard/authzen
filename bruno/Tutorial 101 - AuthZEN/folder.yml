@@ -5,3 +5,140 @@ info:
 
 request:
   auth: inherit
+  scripts:
+    - type: after-response
+      code: |-
+        // Bruno -> request -> Script -> Post Response
+        // Works for both /access/v1/evaluation (single) and /access/v1/evaluations (batch)
+
+        const body = res.getBody() || {};
+
+        let reqBody = {};
+        try {
+          const raw = req.getBody();
+          reqBody = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
+        } catch (e) {
+          reqBody = {};
+        }
+
+        const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+          ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        function status(decision) {
+          if (decision === true) return { key: 'permit', label: 'Permit', icon: '&#10003;' };
+          if (decision === false) return { key: 'deny', label: 'Deny', icon: '&#10005;' };
+          return { key: 'invalid', label: 'Invalid response', icon: '?' };
+        }
+
+        // "subject -> action -> resource", read from the request.
+        // Values on an individual evaluation override the top-level defaults.
+        function describe(reqItem) {
+          const s = reqItem.subject || reqBody.subject;
+          const a = reqItem.action || reqBody.action;
+          const r = reqItem.resource || reqBody.resource;
+          const parts = [];
+          if (s) parts.push(esc((s.type || '?') + ':' + (s.id || '?')));
+          if (a) parts.push(esc(a.name || '?'));
+          if (r) parts.push(esc((r.type || '?') + ':' + (r.id || '?')));
+          return parts.join(' &rarr; ');
+        }
+
+        function contextBlock(context) {
+          const has = context && typeof context === 'object' && Object.keys(context).length > 0;
+          return `
+            <details>
+              <summary>Additional information</summary>
+              ${has
+                ? `<pre>${esc(JSON.stringify(context, null, 2))}</pre>`
+                : `<div class="empty">No context returned.</div>`}
+            </details>`;
+        }
+
+        function card(result, reqItem, index, extraSub) {
+          const r = result || {};
+          const st = status(r.decision);
+          const isBatch = index !== null;
+          const title = (isBatch ? '#' + (index + 1) + ' ' : '') + st.label;
+          const sub = [describe(reqItem), extraSub].filter(Boolean).join(' &middot; ');
+          return `
+          <div class="${isBatch ? 'card' : 'single'}">
+            <div class="decision">
+              <div class="bubble ${isBatch ? 'sm' : 'lg'} ${st.key}">
+                <div class="icon">${st.icon}</div>
+                <div class="value">${esc(String(r.decision))}</div>
+              </div>
+              <div>
+                <div class="label">${esc(title)}</div>
+                ${sub ? `<div class="sub">${sub}</div>` : ''}
+              </div>
+            </div>
+            ${contextBlock(r.context)}
+          </div>`;
+        }
+
+        let content;
+        if (Array.isArray(body.evaluations)) {
+          const evals = body.evaluations;
+          const reqEvals = Array.isArray(reqBody.evaluations) ? reqBody.evaluations : [];
+          const permits = evals.filter((e) => e && e.decision === true).length;
+          const denies = evals.filter((e) => e && e.decision === false).length;
+          const invalid = evals.length - permits - denies;
+          content = `
+          <div class="summary">
+            <span class="title">${evals.length} evaluation${evals.length === 1 ? '' : 's'}</span>
+            <span class="chip permit">${permits} permit</span>
+            <span class="chip deny">${denies} deny</span>
+            ${invalid ? `<span class="chip invalid">${invalid} invalid</span>` : ''}
+            <span class="sub">HTTP ${esc(res.getStatus())}</span>
+          </div>
+          ${evals.map((e, i) => card(e, reqEvals[i] || {}, i, '')).join('')}`;
+        } else {
+          content = card(body, {}, null, 'HTTP ' + esc(res.getStatus()));
+        }
+
+        const html = `
+        <meta charset="utf-8">
+        <style>
+          :root { color-scheme: light dark; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 16px; }
+
+          .summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+          .summary .title { font-size: 18px; font-weight: 600; margin-right: 4px; }
+          .chip { color: #fff; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; }
+          .chip.permit { background: #1f9d55; }
+          .chip.deny { background: #d64545; }
+          .chip.invalid { background: #8a8f98; }
+
+          .card { border: 1px solid #8884; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+          .decision { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+
+          .bubble { border-radius: 50%; color: #fff; flex-shrink: 0;
+                    display: flex; flex-direction: column; align-items: center; justify-content: center; }
+          .bubble .icon { line-height: 1; }
+          .bubble .value { font-family: ui-monospace, Menlo, monospace; margin-top: 3px; }
+          .bubble.lg { width: 96px; height: 96px; }
+          .bubble.lg .icon { font-size: 34px; }
+          .bubble.lg .value { font-size: 13px; }
+          .bubble.sm { width: 56px; height: 56px; }
+          .bubble.sm .icon { font-size: 20px; }
+          .bubble.sm .value { font-size: 10px; }
+          .bubble.permit { background: #1f9d55; box-shadow: 0 4px 14px #1f9d5566; }
+          .bubble.deny { background: #d64545; box-shadow: 0 4px 14px #d6454566; }
+          .bubble.invalid { background: #8a8f98; box-shadow: 0 4px 14px #8a8f9866; }
+
+          .label { font-size: 22px; font-weight: 600; }
+          .card .label { font-size: 16px; }
+          .sub { font-size: 13px; opacity: 0.7; margin-top: 2px; }
+
+          details { border: 1px solid #8884; border-radius: 8px; padding: 8px 12px; }
+          .card details { border: none; padding: 0; }
+          summary { cursor: pointer; font-weight: 600; }
+          .card summary { font-size: 13px; }
+          pre { margin: 10px 0 0; padding: 12px; border-radius: 6px; background: #8881;
+                font-size: 12px; overflow: auto; }
+          .empty { opacity: 0.6; font-style: italic; margin-top: 8px; }
+        </style>
+        ${content}
+        `;
+
+        bru.visualize('html', { name: 'AuthZEN decision', content: html });

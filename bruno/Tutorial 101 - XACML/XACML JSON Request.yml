@@ -27,6 +27,14 @@ http:
                 "Value":"view"
               }
             ]
+          },
+          "Resource":{
+            "Attribute":[
+              {
+                "AttributeId":"object.objectType",
+                "Value":"record"
+              }
+            ]
           }
         }
       }

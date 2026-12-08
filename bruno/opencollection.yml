@@ -28,6 +28,18 @@ request:
       value: authorize
     - name: authzen_path_evaluations
       value: access/v1/evaluations
+
+docs:
+  content: |-
+    This collection provides a series of sample OpenID AuthZEN requests and responses.
+
+    An OpenID AuthZEN-compliant Policy Decision Point (PDP) exposes several endpoints:
+
+    - An `evaluation` endpoint for single decision-making
+    - An `evaluations` endpoint for batch decision-making
+    - A `search` endpoint that can list entitled entities.
+    - A `discovery` endpoint with a `.well-known` file (similar to OpenID Connect)
+  type: text/markdown
 bundled: false
 extensions:
   bruno:
