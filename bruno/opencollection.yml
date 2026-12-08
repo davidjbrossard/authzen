@@ -1,7 +1,8 @@
 opencollection: 1.0.0
 
 info:
-  name: ADS Samples
+  name: Authorization Payload Samples - Tutorial 101
+  version: v1.0.0
 config:
   proxy:
     inherit: true
@@ -31,14 +32,338 @@ request:
 
 docs:
   content: |-
-    This collection provides a series of sample OpenID AuthZEN requests and responses.
+    # OpenID AuthZEN Samples
 
-    An OpenID AuthZEN-compliant Policy Decision Point (PDP) exposes several endpoints:
+    This collection contains sample requests and responses for the **OpenID AuthZEN Authorization API 1.0**, sent to an AuthZEN-compliant Policy Decision Point (here, the Axiomatics Access Decision Service running locally). Equivalent XACML/JSON requests are included for comparison.
 
-    - An `evaluation` endpoint for single decision-making
-    - An `evaluations` endpoint for batch decision-making
-    - A `search` endpoint that can list entitled entities.
-    - A `discovery` endpoint with a `.well-known` file (similar to OpenID Connect)
+    ## What is AuthZEN?
+
+    OpenID AuthZEN is a working group of the OpenID Foundation. Its first deliverable, the **Authorization API 1.0**, standardizes how an application asks an authorization service a question such as *"Can Alice view record 123?"* and gets back a yes/no answer.
+
+    Before AuthZEN, every authorization product exposed its own API, so applications, gateways and SaaS platforms had to write a custom integration for each one. AuthZEN defines a single, vendor-neutral JSON-over-HTTPS contract between the component that **enforces** access (the PEP) and the component that **decides** (the PDP). Any PEP that speaks AuthZEN can then work with any PDP that speaks AuthZEN, whatever policy language the PDP uses internally (ALFA/XACML, Rego, Cedar, ...).
+
+    - Specification: <https://openid.github.io/authzen/>
+    - Guide and resources: <https://authzen.guide>
+
+    ## Architecture
+
+    ```
+                            (1) "Alice wants to delete record 123"
+     +----------------+                                       +-----------------------------+
+     |  User / client | ------------------------------------> |  Application, API gateway   |
+     |  (Alice)       | <------------------------------------ |  or service                 |
+     +----------------+    (5) 200 OK or 403 Forbidden        |                             |
+                                                              |  PEP                        |
+                                                              |  Policy Enforcement Point   |
+                                                              +-----------------------------+
+                                                                   |                  ^
+                                        (2) AuthZEN request        |                  |  (4) AuthZEN response
+                                        POST /access/v1/evaluation |                  |  { "decision": false }
+                                        { subject, action,         |                  |
+                                          resource, context }      v                  |
+                                                              +-----------------------------+
+                                                              |  PDP                        |
+                                                              |  Policy Decision Point      |
+                                                              |  (e.g. Axiomatics ADS)      |
+                                                              +-----------------------------+
+                                                                            |
+                                                                            | (3) evaluates policies,
+                                                                            |     fetches missing attributes
+                                                                            v
+                                                              +-----------------------------+
+                                                              |  Policies (ALFA)            |
+                                                              |  Attribute sources (PIPs):  |
+                                                              |  IdP, HR, databases, APIs   |
+                                                              +-----------------------------+
+    ```
+
+    1. The user tries to do something in an application.
+    2. The **PEP** (the application, an API gateway, a service mesh sidecar, a database proxy, ...) pauses and sends an AuthZEN request to the **PDP** describing *who* (subject), wants to do *what* (action), on *which* thing (resource), and in what *context*.
+    3. The **PDP** evaluates its policies. If it needs more information (for example the record's department), it looks it up from attribute sources.
+    4. The PDP returns a boolean `decision`, optionally with a `context` object carrying reasons, advice or obligations.
+    5. The PEP enforces the decision: it lets the call through or blocks it.
+
+    The PEP only needs to know the AuthZEN API. All the authorization logic lives in the PDP, so policies can change without changing application code.
+
+    ## Information model
+
+    Every request is built from four elements:
+
+    | Element | Required | Fields | Example |
+    | --- | --- | --- | --- |
+    | `subject` | yes | `type`, `id`, optional `properties` | `{"type": "username", "id": "alice"}` |
+    | `action` | yes | `name`, optional `properties` | `{"name": "view"}` |
+    | `resource` | yes | `type`, `id`, optional `properties` | `{"type": "record", "id": "123"}` |
+    | `context` | no | any JSON object | `{"time": "2026-12-08T13:30:00+01:00"}` |
+
+    The response always contains a boolean `decision` and may contain a `context` object. An HTTP `200` with `"decision": false` means **deny**. HTTP `4xx`/`5xx` codes mean the request itself failed (bad payload, authentication error, ...), not that access was denied.
+
+    ## API endpoints
+
+    | API | Method | Default path | Variable in this collection |
+    | --- | --- | --- | --- |
+    | Access Evaluation | POST | `/access/v1/evaluation` | `{{authzen_path}}` |
+    | Access Evaluations (batch) | POST | `/access/v1/evaluations` | `{{authzen_path_evaluations}}` |
+    | Subject Search | POST | `/access/v1/search/subject` | \- |
+    | Resource Search | POST | `/access/v1/search/resource` | \- |
+    | Action Search | POST | `/access/v1/search/action` | \- |
+    | Metadata discovery | GET | `/.well-known/authzen-configuration` | \- |
+
+    Only the Access Evaluation endpoint is mandatory. A PDP advertises which of the other APIs it supports, and at which URLs, in its metadata document. The evaluation and batch samples below come from the requests in this collection; the search and metadata samples are illustrative and follow the specification.
+
+    ### 1. Access Evaluation
+
+    `POST {{host}}access/v1/evaluation`
+
+    Asks for a single decision. Try it with **Tutorial 101 - AuthZEN / Can Alice the manager view record 101?**
+
+    Request:
+
+    ```json
+    {
+      "subject": {
+        "type": "username",
+        "id": "alice",
+        "properties": {
+          "user.role": "manager"
+        }
+      },
+      "action": {
+        "name": "view"
+      },
+      "resource": {
+        "type": "record",
+        "id": "123"
+      },
+      "context": {}
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "decision": true,
+      "context": {
+        "xacml": {
+          "decision": "Permit"
+        }
+      }
+    }
+    ```
+
+    ### 2. Access Evaluations (batch)
+
+    `POST {{host}}access/v1/evaluations`
+
+    Asks for several decisions in one round trip, for example to decide which buttons to show on a page. Top-level `subject`, `action`, `resource` and `context` act as defaults that each entry in `evaluations` can override. Results come back in the same order as the request. Try it with **Tutorial 101 - AuthZEN / Can Alice the manager view and delete record 101?**
+
+    The optional `options.evaluations_semantic` controls how the PDP processes the batch:
+
+    - `execute_all` (default): evaluate everything and return every result.
+    - `deny_on_first_deny`: stop at the first deny (or error).
+    - `permit_on_first_permit`: stop at the first permit.
+
+    Request:
+
+    ```json
+    {
+      "subject": {
+        "type": "username",
+        "id": "alice",
+        "properties": {
+          "user.role": "manager"
+        }
+      },
+      "resource": {
+        "type": "record",
+        "id": "123"
+      },
+      "context": {},
+      "evaluations": [
+        { "action": { "name": "view" } },
+        { "action": { "name": "delete" } }
+      ]
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "evaluations": [
+        {
+          "decision": true,
+          "context": {
+            "xacml": {
+              "decision": "Permit"
+            }
+          }
+        },
+        {
+          "decision": false,
+          "context": {
+            "xacml": {
+              "decision": "Deny",
+              "advice": [
+                {
+                  "id": "tutorial.reason",
+                  "attributes": {
+                    "user.role": "manager",
+                    "action.name": "delete",
+                    "resource.type": "record",
+                    "tutorial.message": "Access was denied because..."
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+    ```
+
+    ### 3. Subject Search
+
+    `POST {{host}}access/v1/search/subject`
+
+    *"Who can view record 123?"* Send the subject `type` without an `id`; the PDP returns the matching subjects. Large result sets are paginated.
+
+    Request:
+
+    ```json
+    {
+      "subject": {
+        "type": "username"
+      },
+      "action": {
+        "name": "view"
+      },
+      "resource": {
+        "type": "record",
+        "id": "123"
+      },
+      "page": {
+        "limit": 50
+      }
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "results": [
+        { "type": "username", "id": "alice" },
+        { "type": "username", "id": "carol" }
+      ],
+      "page": {
+        "next_token": ""
+      }
+    }
+    ```
+
+    An empty `next_token` means there are no more results. Otherwise, send the same request again with `"page": { "token": "<next_token>" }` to get the next page.
+
+    ### 4. Resource Search
+
+    `POST {{host}}access/v1/search/resource`
+
+    *"Which records can Alice view?"* Send the resource `type` without an `id`.
+
+    Request:
+
+    ```json
+    {
+      "subject": {
+        "type": "username",
+        "id": "alice"
+      },
+      "action": {
+        "name": "view"
+      },
+      "resource": {
+        "type": "record"
+      }
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "results": [
+        { "type": "record", "id": "101" },
+        { "type": "record", "id": "123" }
+      ],
+      "page": {
+        "next_token": ""
+      }
+    }
+    ```
+
+    ### 5. Action Search
+
+    `POST {{host}}access/v1/search/action`
+
+    *"What can Alice do on record 123?"* Leave out the `action` element entirely.
+
+    Request:
+
+    ```json
+    {
+      "subject": {
+        "type": "username",
+        "id": "alice"
+      },
+      "resource": {
+        "type": "record",
+        "id": "123"
+      }
+    }
+    ```
+
+    Response:
+
+    ```json
+    {
+      "results": [
+        { "name": "view" }
+      ],
+      "page": {
+        "next_token": ""
+      }
+    }
+    ```
+
+    ### 6. Metadata discovery
+
+    `GET {{host}}.well-known/authzen-configuration`
+
+    Lets a PEP discover the PDP's endpoints and capabilities automatically, much like OpenID Connect discovery. `policy_decision_point` and `access_evaluation_endpoint` are required; if any other endpoint is missing, the PEP should treat that API as unsupported. A PDP can also return `signed_metadata` (a JWT) and a `capabilities` array.
+
+    No request body.
+
+    Response:
+
+    ```json
+    {
+      "policy_decision_point": "http://localhost:8080",
+      "access_evaluation_endpoint": "http://localhost:8080/access/v1/evaluation",
+      "access_evaluations_endpoint": "http://localhost:8080/access/v1/evaluations",
+      "search_subject_endpoint": "http://localhost:8080/access/v1/search/subject",
+      "search_resource_endpoint": "http://localhost:8080/access/v1/search/resource",
+      "search_action_endpoint": "http://localhost:8080/access/v1/search/action"
+    }
+    ```
+
+    ## Using this collection
+
+    - **Folders:** `Tutorial 101 - AuthZEN` holds the AuthZEN requests; `Tutorial 101 - XACML` holds the equivalent XACML/JSON request.
+    - **Variables:** `{{host}}` points at the local PDP (`http://localhost:8080/`). `{{authzen_path}}` and `{{authzen_path_evaluations}}` hold the evaluation and batch paths.
+    - **Authentication:** requests use HTTP Basic auth as `ads-user`, with the password read from the `ADS_PASSWORD` environment variable. Set it before starting Bruno; never commit it.
+    - **Visualization:** the `Tutorial 101 - AuthZEN` folder has a post-response script that shows each decision as a green (permit) or red (deny) bubble, with the response `context` in a collapsible "Additional information" section. Open it from the response pane's visualization view.
+    - **Examples:** several requests include saved example responses, so you can see the expected result without running the PDP.
   type: text/markdown
 bundled: false
 extensions:

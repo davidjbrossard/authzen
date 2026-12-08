@@ -80,7 +80,7 @@ The rule is scoped to resources where `resource.Type == "record"` and actions wh
   graph LR;
       A("main")-->B;
       B("🎯 record")-->C;
-      C("view")-->D1("Managers ✅");
-      C("view")-->D2("Same Department ✅");
+      C("👁️ view")-->D1("Managers ✅");
+      C("👁️ view")-->D2("Same Department ✅");
       A("main")-->E("Fallback deny ❌")
 ```
